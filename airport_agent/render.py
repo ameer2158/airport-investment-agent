@@ -175,6 +175,8 @@ def _congestion(result: ToolResult) -> Answer:
     period = month_span(facts["year"], facts["months"])
     if facts.get("focus") == "cancellations":
         lead = _cancellation_lead(left, right)
+    elif facts.get("focus") == "taxi":
+        lead = _taxi_lead(left, right)
     elif facts["delay_gap_pp"] is None:
         lead = f"I can't compute a delay-rate gap for {left['code']} and {right['code']} because a denominator is zero."
     elif abs(facts["delay_gap_pp"]) <= 1e-9:
@@ -475,6 +477,7 @@ def _equal_weight_copy(facts: dict) -> tuple[str, str]:
     winners = _name_list(facts["winners"])
     baseline = _name_list(facts["baseline_winners"])
     count = facts["eligible_count"]
+    weights = facts["baseline_weights"]
     if not facts["winner_changed"]:
         lead = f"Equal weights would not change the leader. {winners} still ranks first among all {count} eligible airports."
     elif len(facts["winners"]) > 1:
@@ -487,7 +490,8 @@ def _equal_weight_copy(facts: dict) -> tuple[str, str]:
     body = (
         "Each component gets one third of the index. Ranks were recomputed on the original "
         "eligible cohort, including airports that were not in the top three. "
-        "The stored screening weights are still 40% growth, 35% seat use, and 25% scale."
+        f"The stored screening weights are still {weights['growth']:.0%} growth, "
+        f"{weights['utilization']:.0%} seat use, and {weights['volume']:.0%} scale."
     )
     return lead, body
 
@@ -756,15 +760,30 @@ def _cancellation_lead(left: dict, right: dict) -> str:
     right_rate = right["per_1000"]
     if left_rate is None or right_rate is None:
         return f"I can't compare cancellation rates for {left['code']} and {right['code']} because a schedule count is missing."
-    if abs(left_rate - right_rate) <= 1e-9:
-        return (
-            f"{left['code']} and {right['code']} had the same cancellation rate, "
-            f"{_one(left_rate)} per 1,000 scheduled flights."
+    if left["cancelled"] == right["cancelled"]:
+        counts = f"{left['code']} and {right['code']} each had {left['cancelled']:,} cancellations."
+    else:
+        more, fewer = sorted((left, right), key=lambda row: row["cancelled"], reverse=True)
+        counts = (
+            f"{more['name']} had more cancellations, "
+            f"{more['cancelled']:,} versus {fewer['cancelled']:,} at {fewer['code']}."
         )
-    leader, other = (left, right) if left_rate > right_rate else (right, left)
+    if abs(left_rate - right_rate) <= 1e-9:
+        return f"{counts} Both rates were {_one(left_rate)} per 1,000 scheduled flights."
+    higher, lower = (left, right) if left_rate > right_rate else (right, left)
     return (
-        f"{leader['name']} had more cancellations per 1,000 scheduled flights: "
-        f"{_one(leader['per_1000'])}, against {_one(other['per_1000'])} at {other['name']}."
+        f"{counts} {higher['name']} had more per 1,000 scheduled flights, "
+        f"{_one(higher['per_1000'])} versus {_one(lower['per_1000'])} at {lower['code']}."
+    )
+
+
+def _taxi_lead(left: dict, right: dict) -> str:
+    if left["taxi_mean"] is None or right["taxi_mean"] is None:
+        return f"I can't compare taxi-out for {left['code']} and {right['code']} because a sample is missing."
+    longer, shorter = (left, right) if left["taxi_mean"] >= right["taxi_mean"] else (right, left)
+    return (
+        f"Mean taxi-out is {_one(longer['taxi_mean'])} minutes at {longer['code']} "
+        f"and {_one(shorter['taxi_mean'])} minutes at {shorter['code']}."
     )
 
 

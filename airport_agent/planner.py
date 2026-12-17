@@ -22,7 +22,7 @@ from airport_agent.config import Settings
 from airport_agent.sources import NEW_ENGLAND_STATES
 
 ROI_RE = re.compile(
-    r"\b(roi|irr|npv|payback|profit|profitable|profitability|return on investment)\b",
+    r"\b(roi|irr|npv|payback|profit|profitable|profitability|return on investment|financial return)\b",
     re.I,
 )
 EQUAL_RE = re.compile(
@@ -34,17 +34,24 @@ FOLLOW_RE = re.compile(
     re.I,
 )
 MILES_RE = re.compile(
-    r"(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(?:statute\s+)?miles\b",
+    r"(?<![\d.])(-?\d+(?:\.\d+)?)\s*(?:statute\s+)?miles\b",
     re.I,
 )
-PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent\b)", re.I)
-UTIL_RE = re.compile(r"(?:utilization|target)\s+(?:of\s+)?(0?\.\d+)\b", re.I)
+PERCENT_RE = re.compile(r"(?<![\d.])(-?\d+(?:\.\d+)?)\s*(?:%|percent\b)", re.I)
+UTIL_RE = re.compile(r"(?:utilization|target)\s+(?:of\s+)?(-?0?\.\d+)\b", re.I)
 CUTOFF_RE = re.compile(
     r"(?:cutoff|threshold|at least|minimum of|more than)\s+"
     r"(\d{1,3}(?:,\d{3})+|\d+)\s+(?:prior[- ]year\s+)?(?:departing\s+)?passengers",
     re.I,
 )
-SEATS_RE = re.compile(r"\b(\d{2,3})\s*[- ]?seat", re.I)
+SEATS_RE = re.compile(r"(?<![\w.])(-?\d+(?:\.\d+)?)\s*[- ]?seats?\b", re.I)
+WEIGHT_TRIPLE = re.compile(
+    r"(?<![\w./-])(-?\d{1,3})\s*/\s*(-?\d{1,3})\s*/\s*(-?\d{1,3})(?![\w/]|\.\d)"
+)
+WEIGHT_HINT = (
+    "Give growth, seat use and volume weights as three nonnegative percentages "
+    "adding to 100, for example 'weights 40/35/25', or ask for equal weights."
+)
 YEAR_RE = re.compile(r"\b(20\d{2})\b")
 TOP_RE = re.compile(r"\btop two\b|\btop 2\b|\bfirst two\b", re.I)
 WHY_FIRST_RE = re.compile(
@@ -157,6 +164,10 @@ def plan_question(
     client: httpx.Client | None = None,
     cursor_runner=None,
 ) -> Plan:
+    invalid = _invalid_request_message(question, memory)
+    if invalid:
+        provider = "cursor" if settings.provider == "cursor" else ("xai" if settings.api_key else "demo")
+        return Plan(Action(intent="clarify", clarification=invalid), "fallback", None, provider=provider)
     fallback = fallback_plan(question, memory, store)
     if settings.provider == "cursor":
         return _plan_with_cursor(question, memory, store, settings, fallback, cursor_runner)
@@ -165,14 +176,16 @@ def plan_question(
     started = time.perf_counter()
     try:
         raw = _call_model(question, memory, store, settings, client)
-        action = _apply_requested_weights(question, _validated_model_action(raw))
-        return Plan(
+        action = _validated_model_action(raw)
+        return _accept_model_plan(
+            question,
             action,
-            "llm",
-            None,
+            memory,
+            store,
+            fallback,
             provider="xai",
             model_id=settings.model,
-            elapsed_seconds=time.perf_counter() - started,
+            elapsed=time.perf_counter() - started,
         )
     except (ModelError, httpx.TimeoutException, httpx.TransportError, ValueError) as exc:
         note = "The configured model did not return a usable plan, so this answer uses the deterministic demo on the same data."
@@ -222,14 +235,16 @@ def _plan_with_cursor(question, memory, store, settings: Settings, fallback: Act
             )
         if text is None:
             raise ModelError("The Cursor planner returned no text.")
-        action = _apply_requested_weights(question, _validated_model_action(_extract_json(_coerce_text(text))))
-        return Plan(
+        action = _validated_model_action(_extract_json(_coerce_text(text)))
+        return _accept_model_plan(
+            question,
             action,
-            "llm",
-            None,
+            memory,
+            store,
+            fallback,
             provider="cursor",
             model_id=model_id,
-            elapsed_seconds=time.perf_counter() - started,
+            elapsed=time.perf_counter() - started,
         )
     except (ModelError, TimeoutError, ValueError) as exc:
         return Plan(
@@ -264,17 +279,62 @@ def _cursor_failure_note(exc: Exception) -> str:
     return "The Cursor planner did not return a usable action, so this answer uses the deterministic demo."
 
 
-def _apply_requested_weights(question: str, action: Action) -> Action:
-    """Ignore parameters the user did not ask to change."""
-    if not re.search(r"\bweights?\b", question, re.I):
-        action.weights = Weights()
-    if not re.search(r"utilization|target|percent|%", question, re.I):
-        action.target_utilization = 0.85
-    if not re.search(r"\d\s*[- ]?seat", question, re.I):
-        action.seats_per_flight = 150
-    if action.intent == "rank_airports" and action.region:
-        action.airports = []
-    return action
+def _accept_model_plan(
+    question: str,
+    action: Action,
+    memory: SessionMemory,
+    store: DataStore,
+    fallback: Action,
+    *,
+    provider: str,
+    model_id: str,
+    elapsed: float,
+) -> Plan:
+    """Keep a model plan only when it does not contradict the question."""
+    text = _normalize(question)
+    named, _ = _find_airports(text, store)
+    reason = None
+    if fallback.intent == "clarify" and action.intent == "rank_airports" and "weight" in text:
+        reason = "The requested weights need clarification."
+    elif action.intent != "clarify" and named and set(named) != set(action.airports):
+        reason = "The model selected a different airport from the question."
+    elif action.intent == fallback.intent:
+        # The planner selects a tool. Explicit numbers, session values and
+        # documented defaults come from the same rules as in no-key mode.
+        inputs = {
+            "long_haul_share": ("long_haul_miles",),
+            "assess_demand_pressure": ("target_utilization", "seats_per_flight"),
+            "rank_airports": ("weights",),
+        }
+        for field in inputs.get(action.intent, ()):
+            expected = getattr(fallback, field)
+            if field in action.model_fields_set and getattr(action, field) != expected:
+                reason = "The model changed an analysis setting."
+                break
+            setattr(action, field, expected)
+        if not named and fallback.airports:
+            action.airports = list(fallback.airports)
+        if action.intent == "rank_airports" and fallback.region:
+            action.region, action.airports = fallback.region, []
+        if action.intent == "compare_congestion" and fallback.focus:
+            action.focus = fallback.focus
+    elif memory.action is not None and memory.action.intent == action.intent:
+        # A model can understand wording the offline rules cannot parse.
+        # Omitted arguments still inherit the last valid analysis.
+        for field in ("airports", "months", "long_haul_miles", "target_utilization", "seats_per_flight", "weights"):
+            if field not in action.model_fields_set:
+                setattr(action, field, getattr(memory.action, field))
+    if reason:
+        return Plan(
+            fallback,
+            "fallback",
+            reason + " This answer uses the deterministic demo.",
+            provider=provider,
+            model_id=model_id,
+            elapsed_seconds=elapsed,
+            used_fallback=True,
+        )
+    return Plan(action, "llm", None, provider=provider, model_id=model_id, elapsed_seconds=elapsed)
 
 
 def _validated_model_action(raw: dict) -> Action:
@@ -288,28 +348,57 @@ def fallback_plan(question: str, memory: SessionMemory, store: DataStore) -> Act
     text = _normalize(question)
     if ROI_RE.search(text):
         return Action(intent="clarify", clarification=ROI_MESSAGE)
+    weights = None
+    triple = WEIGHT_TRIPLE.search(question.replace("−", "-").replace("–", "-"))
+    weight_request = re.search(r"\bweights?\b", text) or (
+        memory.topic == "ranking" and (triple or text.count("%") == 3)
+    )
+    if weight_request and not EQUAL_RE.search(text):
+        weights = _parse_weights(text, triple)
+        if weights is None:
+            return Action(intent="clarify", clarification=WEIGHT_HINT)
+    elif _asks_for_unspecified_weights(text):
+        return Action(intent="clarify", clarification=WEIGHT_HINT)
     unknown_code = _unknown_uppercase(question, store)
     if unknown_code:
         return _unknown_action(unknown_code)
 
     airports, assumptions = _find_airports(text, store)
-    if re.search(r"\bwhat about\b|\bhow about\b", text) and not airports:
+    if memory.topic == "demand" and not airports and re.search(r"\b(another|different) airport\b", text):
+        return Action(
+            intent="clarify",
+            clarification="Which airport should I use? I will keep the last scenario assumptions.",
+        )
+    if re.search(r"\bwhat about\b|\bhow about\b", text) and not airports and weights is None:
         tail = re.sub(r"^.*\b(?:what|how) about\b", "", text).strip(" ?.")
-        if tail and not re.search(r"delay|cancel|mile|percent|weight|utilization|demand|congestion", tail):
+        if tail and not re.search(r"delay|cancel|mile|percent|weight|utilization|demand|congestion|taxi", tail):
             return _unknown_action(tail)
 
-    region = _find_region(text)
+    region = _find_region(text, question)
     explain_mode = _explain_mode(text, memory)
-    focus = "cancellations" if re.search(r"cancel", text) else None
+    if re.search(r"\btaxi\b", text):
+        focus = "taxi"
+    elif re.search(r"cancel", text):
+        focus = "cancellations"
+    elif "delay" in text:
+        focus = "delay"
+    else:
+        focus = None
     intent = _intent(text, airports, region, memory, explain_mode)
     mileage_update = (
         memory.topic == "long_haul"
         and intent == "long_haul_share"
         and not airports
         and MILES_RE.search(text) is not None
-        and re.search(r"\b(cutoff|threshold|limit)\b", text) is not None
+        and re.search(r"\b(cutoff|threshold|limit|instead|try)\b", text) is not None
     )
-    follow = mileage_update or explain_mode is not None or bool(FOLLOW_RE.search(text))
+    follow = mileage_update or explain_mode is not None or bool(FOLLOW_RE.search(text)) or _same_analysis_follow(text, memory)
+
+    if weights is not None:
+        intent = "rank_airports"
+        follow = memory.topic == "ranking" and not region and not airports
+    if memory.topic == "demand" and len(airports) == 1 and text.rstrip(".") == airports[0].lower():
+        intent, follow = "assess_demand_pressure", True
 
     if explain_mode == "compare_top_two" and re.search(r"congest|delay|taxi|cancel", text):
         if len(memory.leaderboard) < 2:
@@ -376,6 +465,8 @@ def fallback_plan(question: str, memory: SessionMemory, store: DataStore) -> Act
         action.airports = list(memory.leaderboard[:2])
 
     _apply_extracted(action, text, memory, follow)
+    if weights is not None:
+        action.weights = weights
     if intent == "compare_congestion" and focus:
         action.focus = focus
     action.assumptions = _merge_assumptions(action.assumptions, assumptions)
@@ -390,7 +481,7 @@ def _apply_extracted(action: Action, text: str, memory: SessionMemory, follow: b
         action.long_haul_miles = miles
     util_match = UTIL_RE.search(text)
     percent_match = PERCENT_RE.search(text)
-    if util_match:
+    if util_match and not percent_match:
         action.target_utilization = float(util_match.group(1))
     elif percent_match and not re.search(r"\bweights?\b", text):
         if action.intent == "assess_demand_pressure" or (follow and memory.topic == "demand"):
@@ -402,10 +493,10 @@ def _apply_extracted(action: Action, text: str, memory: SessionMemory, follow: b
         action.min_prior_passengers = int(cutoff)
     seats = SEATS_RE.search(text)
     if seats and action.intent == "assess_demand_pressure":
-        action.seats_per_flight = int(seats.group(1))
+        action.seats_per_flight = int(float(seats.group(1)))
     if EQUAL_RE.search(text) and action.intent == "rank_airports":
         action.weights = Weights(growth=1 / 3, utilization=1 / 3, volume=1 / 3)
-    years = [int(value) for value in YEAR_RE.findall(text)]
+    years = _years_outside_mileage(text)
     months = _months(text)
     if months:
         action.months = months
@@ -448,22 +539,28 @@ def _intent(text: str, airports: list[str], region: str | None, memory: SessionM
         return memory.action.intent
     if "miles" in text and memory.topic == "long_haul":
         return "long_haul_share"
+    if memory.topic == "demand" and SEATS_RE.search(text):
+        return "assess_demand_pressure"
     return None
 
 
 def _explain_mode(text: str, memory: SessionMemory) -> str | None:
-    if EQUAL_RE.search(text) and re.search(r"winner|change|instead", text):
+    if EQUAL_RE.search(text) and (memory.topic == "ranking" or re.search(r"winner|change|instead", text)):
         return "equal_weights"
     if WHY_FIRST_RE.search(text):
         return "why_first"
     if TOP_RE.search(text):
         return "compare_top_two"
+    if re.search(r"\bwhy\b", text) and memory.topic == "long_haul" and re.search(
+        r"low|zero|percent|percentage|that", text
+    ):
+        return "why"
     if re.fullmatch(r"why\??", text.strip()) or re.fullmatch(r"why is that\??", text.strip()):
         return "why" if memory.topic else "why"
     return None
 
 
-def _find_region(text: str) -> str | None:
+def _find_region(text: str, original: str) -> str | None:
     if "new england" in text:
         return "new_england"
     found = []
@@ -471,7 +568,11 @@ def _find_region(text: str) -> str | None:
         if re.search(rf"\b{name}\b", text):
             found.append(code)
     for code in NEW_ENGLAND_STATES:
-        if re.search(rf"\b{code.lower()}\b", text):
+        token = code.lower()
+        # Only treat "me" as Maine with positive geographic evidence.
+        if code == "ME" and not (re.search(r"\bME\b", original) or re.search(r"\b(in|across|within) me\b", text)):
+            continue
+        if re.search(rf"\b{token}\b", text):
             found.append(code)
     unique = list(dict.fromkeys(found))
     if len(unique) >= 2:
@@ -580,6 +681,10 @@ def _phrases(records: list[tuple[str, str, str, str]]) -> list[tuple[str, str, s
 
 
 def _months(text: str) -> list[int] | None:
+    named_quarter = re.search(r"\b(first|second|third|fourth) quarter\b", text)
+    if named_quarter:
+        start = {"first": 1, "second": 4, "third": 7, "fourth": 10}[named_quarter.group(1)]
+        return [start, start + 1, start + 2]
     quarter = re.search(r"\bq([1-4])\b", text)
     if quarter:
         start = (int(quarter.group(1)) - 1) * 3 + 1
@@ -604,10 +709,87 @@ def _first_number(pattern: re.Pattern[str], text: str) -> float | None:
 
 
 def _normalize(text: str) -> str:
-    text = text.lower().replace("&", " and ").replace(",", "")
-    text = text.replace("-", " ")
-    text = re.sub(r"[^a-z0-9%.]+", " ", text)
+    text = text.lower().replace("&", " and ")
+    text = text.replace("\u2212", "-").replace("\u2013", "-")
+    text = re.sub(r"(?<=\d),(?=\d)", "", text)
+    # Keep a minus that signs a number. "taxi-out" and "180-seat" stay readable.
+    text = re.sub(r"(?<=[a-z0-9])-(?=[a-z])", " ", text)
+    text = re.sub(r"[^a-z0-9%.\-]+", " ", text)
     return re.sub(r"\s+", " ", text).strip()
+
+
+def _years_outside_mileage(text: str) -> list[int]:
+    masked = re.sub(r"-?\d+(?:\.\d+)?\s*(?:statute\s+)?miles\b", " ", text, flags=re.I)
+    return [int(value) for value in YEAR_RE.findall(masked)]
+
+
+def _invalid_request_message(question: str, memory: SessionMemory) -> str | None:
+    """Reject a signed or zero request before a model can replace it with a positive number."""
+    text = _normalize(question)
+    miles = _first_number(MILES_RE, text)
+    if miles is not None and not 0 < miles <= 12000:
+        return (
+            f"A long-haul threshold of {miles:g} miles is outside "
+            "the range this snapshot can support (above 0 and at most 12,000). "
+            "No new share was calculated."
+        )
+    seats = _first_number(SEATS_RE, text)
+    if seats is not None and not (seats.is_integer() and 1 <= seats <= 600):
+        return "Use a whole number of seats between 1 and 600. No scenario was calculated."
+    demand = memory.topic == "demand" or re.search(r"target|utilization|load factor", text)
+    if demand and not re.search(r"\bweights?\b", text):
+        percent = _first_number(PERCENT_RE, text)
+        fraction = _first_number(UTIL_RE, text)
+        if percent is None and fraction is not None:
+            percent = 100 * fraction
+        if percent is not None and (percent <= 0 or percent > 100):
+            return (
+                f"A target utilization of {percent:.0f}% cannot be used. "
+                "Seat use is passengers divided by seats, so the target has to be "
+                "above 0% and at most 100%. No scenario was calculated."
+            )
+    return None
+
+
+def _parse_weights(text: str, triple: re.Match | None) -> Weights | None:
+    """Accept a growth/seat use/volume split or three labelled percentages."""
+    if triple:
+        values = [int(x) for x in triple.groups()]
+    else:
+        labels = ("(?:passenger )?growth", "seat use|utilization", "(?:passenger )?volume|scale")
+        values = []
+        for label in labels:
+            matches = re.findall(rf"(?<![\d.])(-?\d{{1,3}})\s*%\s*(?:for )?(?:{label})\b", text)
+            if len(matches) != 1:
+                return None
+            values.append(int(matches[0]))
+    if min(values) < 0 or sum(values) != 100:
+        return None
+    growth, utilization, volume = values
+    return Weights(growth=growth / 100, utilization=utilization / 100, volume=volume / 100)
+
+
+def _asks_for_unspecified_weights(text: str) -> bool:
+    if EQUAL_RE.search(text):
+        return False
+    return bool(
+        re.search(r"less important|more important", text)
+        and re.search(r"growth|weight|utilization|volume|passenger", text)
+    )
+
+
+def _same_analysis_follow(text: str, memory: SessionMemory) -> bool:
+    if memory.action is None:
+        return False
+    if memory.topic == "congestion" and (
+        re.search(r"which one|same airports|\btaxi\b|cancellations?", text) or _months(text)
+    ):
+        return True
+    if memory.topic == "long_haul" and ("miles" in text or "quarter" in text or _months(text)):
+        return True
+    if memory.topic == "demand" and (SEATS_RE.search(text) or re.search(r"target|utilization|%", text)):
+        return True
+    return False
 
 
 def _bounded(text: str, start: int, end: int) -> bool:

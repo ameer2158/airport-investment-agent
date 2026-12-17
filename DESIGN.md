@@ -26,7 +26,7 @@
 | Decision | Benefit | Cost or risk |
 | --- | --- | --- |
 | One Streamlit process | One command starts the chat. | Conversation state is temporary. |
-| Typed actions | The model interprets language. Python computes each result. | A valid action can misread intent. The UI shows the chosen tool. |
+| Typed actions | The model interprets language. Python computes each result. | A valid action can misread intent. After a live plan, the chat shows the selected tool. The no-key demo does not. |
 | Rule-based fallback | The same tools run without a key. A failed plan triggers a visible fallback. | Unfamiliar wording can require clarification. |
 | Validated local snapshot | Chat works if a source is offline. | New data requires a separate refresh. |
 
@@ -50,7 +50,7 @@ Score = 40 × R(growth) + 35 × R(seat use) + 25 × R(volume)
 
 **Portland** earns `40 × 4/9 + 35 × 9/9 + 25 × 6/9 = 69.44`. Growth receives the largest weight to prioritize rising traffic. Seat use measures pressure on scheduled capacity. Volume rewards scale. Portland’s 8.89-point advantage in growth alone outweighs Boston’s 8.33-point advantage in volume.
 
-**Equal weights change the result.** Giving each metric one third of the score across all ten airports ties Portland and Boston at 70.37. Portland’s seats grew 6.5% while passengers grew 5.3%, so airlines may already be absorbing the growth. Changing the eligible group can also change the rankings.
+**Equal weights change the result.** Giving each metric one third of the score across all ten airports ties Portland and Boston at 70.37. Portland’s seats grew 6.5% while passengers grew 5.3%, so airlines may already be absorbing the growth. Changing the eligible group can also change the rankings. With weights of 70/15/15, New Haven leads; at 15/15/70, Boston leads.
 
 ## Evidence and limits
 
