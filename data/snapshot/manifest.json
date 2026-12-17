@@ -1,0 +1,240 @@
+{
+  "retrieved_at": "2026-12-17T14:04:35.598670+00:00",
+  "traffic_period": "January 2024\u2013December 2025",
+  "flight_period": "January\u2013December 2025, domestic reporting carriers",
+  "default_current_year": 2025,
+  "default_prior_year": 2024,
+  "default_flight_year": 2025,
+  "traffic_months": {
+    "2024": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "2025": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ]
+  },
+  "flight_months": [
+    {
+      "year": 2025,
+      "month": 1
+    },
+    {
+      "year": 2025,
+      "month": 2
+    },
+    {
+      "year": 2025,
+      "month": 3
+    },
+    {
+      "year": 2025,
+      "month": 4
+    },
+    {
+      "year": 2025,
+      "month": 5
+    },
+    {
+      "year": 2025,
+      "month": 6
+    },
+    {
+      "year": 2025,
+      "month": 7
+    },
+    {
+      "year": 2025,
+      "month": 8
+    },
+    {
+      "year": 2025,
+      "month": 9
+    },
+    {
+      "year": 2025,
+      "month": 10
+    },
+    {
+      "year": 2025,
+      "month": 11
+    },
+    {
+      "year": 2025,
+      "month": 12
+    }
+  ],
+  "populations": {
+    "traffic": "BTS T-100 segment summary by origin airport. total_passengers, total_seats, and total_departures include international segments. They are not the domestic reporting-carrier population.",
+    "flights": "BTS reporting-carrier on-time performance for domestic flights. International, non-reporting, and most cargo operations are excluded. Long-haul uses scheduled distance for flights that actually departed. Cancelled flights are excluded. Diverted flights that departed stay in, at the scheduled distance."
+  },
+  "sources": {
+    "traffic": {
+      "url": "https://data.bts.gov/resource/r495-tyji.json",
+      "fields": [
+        "reporting_month",
+        "origin_airport_code",
+        "origin_airport_id",
+        "total_passengers",
+        "total_seats",
+        "total_departures"
+      ],
+      "filters": "origin codes from NTAD New England facilities plus LAX, SNA, ANC, SEA, SFO; reporting_month from 2024-01 through 2025-12",
+      "rows": 987
+    },
+    "facilities": {
+      "url": "https://services.arcgis.com/xOi1kZaI0eWDREZv/ArcGIS/rest/services/NTAD_Aviation_Facilities/FeatureServer/0/query",
+      "fields": [
+        "ARPT_ID",
+        "ARPT_NAME",
+        "CITY",
+        "STATE_CODE"
+      ],
+      "filters": "STATE_CODE in CT, ME, MA, NH, RI, VT, plus LAX, SNA, ANC, SEA, SFO",
+      "rows": 791
+    },
+    "flights": {
+      "url_pattern": "https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_{year}_{month}.zip",
+      "field_guide": "https://www.transtats.bts.gov/Fields.asp?gnoyr_VQ=FGJ",
+      "columns": [
+        "Year",
+        "Month",
+        "Origin",
+        "OriginState",
+        "DepTime",
+        "DepDelay",
+        "TaxiOut",
+        "Cancelled",
+        "Diverted",
+        "Distance"
+      ],
+      "rows_scanned": 7001619,
+      "rows_kept": 776955,
+      "bad_rows": 0,
+      "files": [
+        {
+          "year": 2025,
+          "month": 1,
+          "path": "ontime_2025_1.zip",
+          "url": "https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2025_1.zip"
+        },
+        {
+          "year": 2025,
+          "month": 2,
+          "path": "ontime_2025_2.zip",
+          "url": "https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2025_2.zip"
+        },
+        {
+          "year": 2025,
+          "month": 3,
+          "path": "ontime_2025_3.zip",
+          "url": "https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2025_3.zip"
+        },
+        {
+          "year": 2025,
+          "month": 4,
+          "path": "ontime_2025_4.zip",
+          "url": "https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2025_4.zip"
+        },
+        {
+          "year": 2025,
+          "month": 5,
+          "path": "ontime_2025_5.zip",
+          "url": "https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2025_5.zip"
+        },
+        {
+          "year": 2025,
+          "month": 6,
+          "path": "ontime_2025_6.zip",
+          "url": "https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2025_6.zip"
+        },
+        {
+          "year": 2025,
+          "month": 7,
+          "path": "ontime_2025_7.zip",
+          "url": "https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2025_7.zip"
+        },
+        {
+          "year": 2025,
+          "month": 8,
+          "path": "ontime_2025_8.zip",
+          "url": "https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2025_8.zip"
+        },
+        {
+          "year": 2025,
+          "month": 9,
+          "path": "ontime_2025_9.zip",
+          "url": "https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2025_9.zip"
+        },
+        {
+          "year": 2025,
+          "month": 10,
+          "path": "ontime_2025_10.zip",
+          "url": "https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2025_10.zip"
+        },
+        {
+          "year": 2025,
+          "month": 11,
+          "path": "ontime_2025_11.zip",
+          "url": "https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2025_11.zip"
+        },
+        {
+          "year": 2025,
+          "month": 12,
+          "path": "ontime_2025_12.zip",
+          "url": "https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2025_12.zip"
+        }
+      ]
+    }
+  },
+  "notes": [],
+  "state_conflicts": [],
+  "audit": {
+    "airport": "ANC",
+    "month": "2025-01",
+    "eligible_departures": 1166,
+    "at_least_2500": 134,
+    "at_least_3000": 6,
+    "rule": "Departed, non-cancelled reporting-carrier flights with scheduled distance above 0 and at most 12,000 miles. Cancelled flights are ignored."
+  },
+  "coverage": {
+    "traffic_airports": 66,
+    "flight_airports": 18,
+    "new_england_states": [
+      "CT",
+      "ME",
+      "MA",
+      "NH",
+      "RI",
+      "VT"
+    ],
+    "focus_airports": [
+      "LAX",
+      "SNA",
+      "ANC",
+      "SEA",
+      "SFO"
+    ]
+  }
+}
